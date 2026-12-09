@@ -27,6 +27,9 @@ public class OrderCreatedConsumer {
     @KafkaListener(topics = TopicNames.ORDER_CREATED, groupId = "${spring.kafka.consumer.group-id}")
     public void handle(String message) {
         EventEnvelope<OrderCreatedEvent> envelope = readEnvelope(message);
+        if (envelope.schemaVersion() != EventEnvelope.VERSION_1) {
+            throw new IllegalArgumentException("Unsupported order.created schema version: " + envelope.schemaVersion());
+        }
         inventoryReservationService.handleOrderCreated(envelope.eventId(), envelope.payload());
     }
 
