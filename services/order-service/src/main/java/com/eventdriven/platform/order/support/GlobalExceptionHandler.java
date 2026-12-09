@@ -33,6 +33,12 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.BAD_REQUEST, exception.getMessage(), List.of(), request);
     }
 
+    @ExceptionHandler(IdempotencyConflictException.class)
+    public ResponseEntity<ApiErrorResponse> handleIdempotencyConflict(IdempotencyConflictException exception,
+                                                                     HttpServletRequest request) {
+        return build(HttpStatus.CONFLICT, exception.getMessage(), List.of(), request);
+    }
+
     @ExceptionHandler(UpstreamServiceException.class)
     public ResponseEntity<ApiErrorResponse> handleUpstreamFailure(UpstreamServiceException exception,
                                                                   HttpServletRequest request) {
@@ -87,7 +93,7 @@ public class GlobalExceptionHandler {
                 status.getReasonPhrase(),
                 message,
                 request.getRequestURI(),
-                null,
+                CorrelationIdFilter.getCorrelationId(request),
                 details
         );
         return ResponseEntity.status(status).body(body);

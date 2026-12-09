@@ -12,7 +12,7 @@ public record CatalogProductResponse(
         String description,
         BigDecimal price,
         String currency,
-        boolean active,
+        Boolean active,
         List<String> categories,
         Instant createdAt,
         Instant updatedAt

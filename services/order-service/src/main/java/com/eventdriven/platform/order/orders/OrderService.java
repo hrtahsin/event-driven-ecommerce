@@ -13,37 +13,90 @@ import com.eventdriven.platform.order.orders.dto.OrderItemResponse;
 import com.eventdriven.platform.order.orders.dto.OrderResponse;
 import com.eventdriven.platform.order.orders.dto.PagedOrdersResponse;
 import com.eventdriven.platform.order.outbox.OrderOutboxService;
+import com.eventdriven.platform.order.support.IdempotencyConflictException;
 import com.eventdriven.platform.order.support.InvalidOrderException;
 import com.eventdriven.platform.order.support.ResourceNotFoundException;
+import com.eventdriven.platform.order.support.UpstreamServiceException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 
 @Service
 public class OrderService {
 
+    private static final BigDecimal MAX_ORDER_AMOUNT = new BigDecimal("99999999999999999.99");
+
     private final OrderRepository orderRepository;
     private final CatalogClient catalogClient;
     private final OrderOutboxService orderOutboxService;
+    private final CheckoutReceiptRepository checkoutReceipts;
+    private final TransactionTemplate checkoutTransaction;
 
     public OrderService(OrderRepository orderRepository,
                         CatalogClient catalogClient,
-                        OrderOutboxService orderOutboxService) {
+                        OrderOutboxService orderOutboxService,
+                        CheckoutReceiptRepository checkoutReceipts,
+                        PlatformTransactionManager transactionManager) {
         this.orderRepository = orderRepository;
         this.catalogClient = catalogClient;
         this.orderOutboxService = orderOutboxService;
+        this.checkoutReceipts = checkoutReceipts;
+        this.checkoutTransaction = new TransactionTemplate(transactionManager);
+        this.checkoutTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
-    @Transactional
-    public OrderResponse createOrder(UUID customerId, CreateOrderRequest request) {
-        java.util.List<ResolvedOrderItem> resolvedItems = request.items().stream()
-                .map(this::toOrderItem)
+    public OrderResponse createOrder(UUID customerId, CreateOrderRequest request,
+                                     String idempotencyKey, String correlationId) {
+        Map<UUID, Integer> quantities = validatedQuantities(request);
+        String fingerprint = idempotencyKey == null ? null : fingerprint(quantities);
+        if (idempotencyKey != null) {
+            Optional<OrderResponse> replay = findReplay(customerId, idempotencyKey, fingerprint);
+            if (replay.isPresent()) {
+                return replay.get();
+            }
+        }
+
+        OrderEntity order = prepareOrder(customerId, request);
+        return checkoutTransaction.execute(transaction -> {
+            OrderEntity savedOrder = orderRepository.save(order);
+            OrderResponse response = toResponse(savedOrder);
+            if (idempotencyKey != null) {
+                orderRepository.flush();
+                if (!checkoutReceipts.saveIfAbsent(idempotencyKey, fingerprint, response)) {
+                    // The winning receipt committed while this transaction was inserting its candidate.
+                    transaction.setRollbackOnly();
+                    return findReplay(customerId, idempotencyKey, fingerprint)
+                            .orElseThrow(() -> new IllegalStateException("Checkout receipt was not found after a conflict"));
+                }
+            }
+            orderOutboxService.saveOrderCreated(savedOrder, correlationId);
+            return response;
+        });
+    }
+
+    private OrderEntity prepareOrder(UUID customerId, CreateOrderRequest request) {
+        Map<UUID, ProductSnapshot> snapshots = new HashMap<>();
+        List<ResolvedOrderItem> resolvedItems = request.items().stream()
+                .map(item -> toOrderItem(item, snapshots.computeIfAbsent(item.productId(), catalogClient::getProduct)))
                 .toList();
         String currency = resolveOrderCurrency(resolvedItems);
 
@@ -57,9 +110,43 @@ public class OrderService {
                 .forEach(order::addItem);
         order.recalculateTotal();
 
-        OrderEntity savedOrder = orderRepository.save(order);
-        orderOutboxService.saveOrderCreated(savedOrder);
-        return toResponse(savedOrder);
+        if (order.getTotalAmount().compareTo(MAX_ORDER_AMOUNT) > 0) {
+            throw new InvalidOrderException("Order total exceeds the supported amount");
+        }
+        return order;
+    }
+
+    private Map<UUID, Integer> validatedQuantities(CreateOrderRequest request) {
+        Map<UUID, Integer> quantities = new TreeMap<>();
+        for (CreateOrderItemRequest item : request.items()) {
+            int total = quantities.merge(item.productId(), item.quantity(), Integer::sum);
+            if (total > CreateOrderItemRequest.MAX_QUANTITY) {
+                throw new InvalidOrderException("Order quantity exceeds " + CreateOrderItemRequest.MAX_QUANTITY
+                        + " for product " + item.productId());
+            }
+        }
+        return quantities;
+    }
+
+    private String fingerprint(Map<UUID, Integer> quantities) {
+        StringBuilder canonicalBasket = new StringBuilder();
+        quantities.forEach((productId, quantity) -> canonicalBasket.append(productId).append('=').append(quantity).append('\n'));
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(canonicalBasket.toString().getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable", exception);
+        }
+    }
+
+    private Optional<OrderResponse> findReplay(UUID customerId, String idempotencyKey, String fingerprint) {
+        return checkoutReceipts.find(customerId, idempotencyKey).map(receipt -> {
+            if (!receipt.fingerprint().equals(fingerprint)) {
+                throw new IdempotencyConflictException();
+            }
+            return receipt.response();
+        });
     }
 
     @Transactional(readOnly = true)
@@ -82,10 +169,12 @@ public class OrderService {
         );
     }
 
-    private ResolvedOrderItem toOrderItem(CreateOrderItemRequest request) {
-        ProductSnapshot product = catalogClient.getProduct(request.productId());
+    private ResolvedOrderItem toOrderItem(CreateOrderItemRequest request, ProductSnapshot product) {
         if (!product.active()) {
             throw new InvalidOrderException("Product is not active: " + product.id());
+        }
+        if (product.price().compareTo(MAX_ORDER_AMOUNT) > 0) {
+            throw new UpstreamServiceException("Catalog returned a price outside the supported range");
         }
 
         BigDecimal unitPrice = money(product.price());
@@ -131,11 +220,11 @@ public class OrderService {
     }
 
     private String normalizeCurrency(String currency) {
-        return currency.trim().toUpperCase();
+        return currency.trim().toUpperCase(Locale.ROOT);
     }
 
     private String normalizeSku(String sku) {
-        return sku.trim().toUpperCase();
+        return sku.trim().toUpperCase(Locale.ROOT);
     }
 
     private String normalizeProductName(String productName) {
@@ -149,7 +238,7 @@ public class OrderService {
         throw new AccessDeniedException("Order does not belong to the authenticated user");
     }
 
-    private String resolveOrderCurrency(java.util.List<ResolvedOrderItem> items) {
+    private String resolveOrderCurrency(List<ResolvedOrderItem> items) {
         String currency = items.getFirst().currency();
         boolean mixedCurrency = items.stream()
                 .map(ResolvedOrderItem::currency)

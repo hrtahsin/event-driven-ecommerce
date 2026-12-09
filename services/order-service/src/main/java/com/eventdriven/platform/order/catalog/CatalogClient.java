@@ -4,6 +4,7 @@ import com.eventdriven.platform.order.support.ResourceNotFoundException;
 import com.eventdriven.platform.order.support.UpstreamServiceException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
@@ -28,6 +29,14 @@ public class CatalogClient {
 
             if (response == null) {
                 throw new UpstreamServiceException("Catalog returned an empty product response");
+            }
+            if (!productId.equals(response.id())
+                    || !StringUtils.hasText(response.sku())
+                    || !StringUtils.hasText(response.name())
+                    || response.price() == null || response.price().signum() <= 0
+                    || response.currency() == null || !response.currency().matches("[A-Za-z]{3}")
+                    || response.active() == null) {
+                throw new UpstreamServiceException("Catalog returned an invalid product response");
             }
             return response.toSnapshot();
         } catch (RestClientResponseException exception) {

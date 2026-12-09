@@ -33,7 +33,7 @@ public class RestAuthenticationEntryPoint implements AuthenticationEntryPoint {
                 HttpStatus.UNAUTHORIZED.getReasonPhrase(),
                 authException.getMessage(),
                 request.getRequestURI(),
-                null,
+                CorrelationIdFilter.getCorrelationId(request),
                 List.of()
         );
 

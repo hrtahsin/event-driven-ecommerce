@@ -30,7 +30,7 @@ class OrderOutboxServiceTest {
         Instant createdAt = Instant.parse("2026-05-18T10:00:00Z");
         OrderEntity order = order(orderId, customerId, productId, createdAt);
 
-        OutboxEventEntity outboxEvent = orderOutboxService.toOrderCreatedOutboxEvent(order);
+        OutboxEventEntity outboxEvent = orderOutboxService.toOrderCreatedOutboxEvent(order, "checkout-1");
         JsonNode payload = outboxEvent.getPayload();
 
         assertEquals("Order", outboxEvent.getAggregateType());
@@ -38,7 +38,7 @@ class OrderOutboxServiceTest {
         assertEquals(TopicNames.ORDER_CREATED, outboxEvent.getEventType());
         assertEquals(OutboxEventStatus.PENDING, outboxEvent.getStatus());
         assertEquals(orderId.toString(), payload.get("aggregateId").asText());
-        assertEquals(orderId.toString(), payload.get("correlationId").asText());
+        assertEquals("checkout-1", payload.get("correlationId").asText());
         assertEquals(EventEnvelope.VERSION_1, payload.get("schemaVersion").asInt());
         assertEquals(TopicNames.ORDER_CREATED, payload.get("eventType").asText());
         assertEquals(orderId.toString(), payload.at("/payload/orderId").asText());
