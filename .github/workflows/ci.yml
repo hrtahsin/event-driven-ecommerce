@@ -23,5 +23,20 @@ jobs:
           java-version: 21
           cache: maven
 
-      - name: Build and verify
+      - name: Check Docker availability
+        run: docker version
+
+      - name: Run unit and integration tests
         run: mvn -B clean verify
+
+      - name: Require integration test results
+        run: python3 scripts/check-integration-reports.py
+
+      - name: Upload test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: maven-test-reports
+          path: |
+            **/target/surefire-reports/TEST-*.xml
+            **/target/failsafe-reports/TEST-*.xml

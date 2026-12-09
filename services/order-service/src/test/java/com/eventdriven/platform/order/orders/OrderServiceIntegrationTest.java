@@ -37,8 +37,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.mockito.Mockito.when;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-@Testcontainers(disabledWithoutDocker = true)
-@SpringBootTest
+@Testcontainers
+@SpringBootTest(properties = "app.outbox.publisher.enabled=false")
 @AutoConfigureMockMvc
 class OrderServiceIntegrationTest {
 
