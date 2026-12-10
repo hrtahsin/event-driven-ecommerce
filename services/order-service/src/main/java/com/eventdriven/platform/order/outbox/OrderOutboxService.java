@@ -25,11 +25,11 @@ public class OrderOutboxService {
         this.objectMapper = objectMapper;
     }
 
-    public void saveOrderCreated(OrderEntity order) {
-        outboxEventRepository.save(toOrderCreatedOutboxEvent(order));
+    public void saveOrderCreated(OrderEntity order, String correlationId) {
+        outboxEventRepository.save(toOrderCreatedOutboxEvent(order, correlationId));
     }
 
-    OutboxEventEntity toOrderCreatedOutboxEvent(OrderEntity order) {
+    OutboxEventEntity toOrderCreatedOutboxEvent(OrderEntity order, String correlationId) {
         String eventId = UUID.randomUUID().toString();
         OrderCreatedEvent payload = toOrderCreatedEvent(order);
         EventEnvelope<OrderCreatedEvent> envelope = new EventEnvelope<>(
@@ -37,7 +37,7 @@ public class OrderOutboxService {
                 TopicNames.ORDER_CREATED,
                 Instant.now(),
                 PRODUCER,
-                null,
+                correlationId,
                 order.getId().toString(),
                 payload
         );

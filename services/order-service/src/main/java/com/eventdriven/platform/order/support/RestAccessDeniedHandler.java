@@ -33,7 +33,7 @@ public class RestAccessDeniedHandler implements AccessDeniedHandler {
                 HttpStatus.FORBIDDEN.getReasonPhrase(),
                 accessDeniedException.getMessage(),
                 request.getRequestURI(),
-                null,
+                CorrelationIdFilter.getCorrelationId(request),
                 List.of()
         );
 
